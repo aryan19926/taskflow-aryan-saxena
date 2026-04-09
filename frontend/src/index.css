@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --surface: 252 252 251;
+  --surface-muted: 245 245 243;
+  --ink: 28 25 23;
+  --ink-muted: 120 113 108;
+  --brand: 22 163 74;
+  --brand-dim: 187 247 208;
+  --danger: 220 38 38;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: 28 25 23;
+    --surface-muted: 41 37 36;
+    --ink: 250 250 249;
+    --ink-muted: 168 162 158;
+    --brand: 74 222 128;
+    --brand-dim: 22 101 52;
+    --danger: 248 113 113;
+  }
+}
+
+body {
+  @apply min-h-screen bg-surface-muted font-sans text-ink antialiased;
+}
