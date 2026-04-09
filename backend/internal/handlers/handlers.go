@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,7 +137,25 @@ func isUniqueViolation(err error) bool {
 
 func (h *Handler) ListProjects(w http.ResponseWriter, r *http.Request) {
 	uid, _ := middleware.UserID(r)
-	list, err := h.Store.ListAccessibleProjects(r.Context(), uid)
+	usePage, page, limit, offset, fieldErr := paginationFromRequest(r)
+	if fieldErr != nil {
+		response.ValidationFailed(w, fieldErr)
+		return
+	}
+	var list []store.Project
+	var total int
+	var err error
+	if usePage {
+		total, err = h.Store.CountAccessibleProjects(r.Context(), uid)
+		if err != nil {
+			response.Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		list, err = h.Store.ListAccessibleProjectsPaged(r.Context(), uid, offset, limit)
+	} else {
+		list, err = h.Store.ListAccessibleProjects(r.Context(), uid)
+		total = len(list)
+	}
 	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "internal error")
 		return
@@ -148,7 +167,13 @@ func (h *Handler) ListProjects(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		out = append(out, projectJSON(&list[i]))
 	}
-	response.JSON(w, http.StatusOK, map[string]any{"projects": out})
+	body := map[string]any{"projects": out}
+	if usePage {
+		body["page"] = page
+		body["limit"] = limit
+		body["total"] = total
+	}
+	response.JSON(w, http.StatusOK, body)
 }
 
 func projectJSON(p *store.Project) map[string]any {
@@ -356,7 +381,24 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		assignee = &id
 	}
-	tasks, err := h.Store.ListTasks(r.Context(), pid, status, assignee)
+	usePage, page, limit, offset, fieldErr := paginationFromRequest(r)
+	if fieldErr != nil {
+		response.ValidationFailed(w, fieldErr)
+		return
+	}
+	var tasks []store.Task
+	var total int
+	if usePage {
+		total, err = h.Store.CountTasks(r.Context(), pid, status, assignee)
+		if err != nil {
+			response.Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		tasks, err = h.Store.ListTasksPaged(r.Context(), pid, status, assignee, offset, limit)
+	} else {
+		tasks, err = h.Store.ListTasks(r.Context(), pid, status, assignee)
+		total = len(tasks)
+	}
 	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "internal error")
 		return
@@ -368,7 +410,13 @@ func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
 	for i := range tasks {
 		out = append(out, taskJSON(&tasks[i]))
 	}
-	response.JSON(w, http.StatusOK, map[string]any{"tasks": out})
+	body := map[string]any{"tasks": out}
+	if usePage {
+		body["page"] = page
+		body["limit"] = limit
+		body["total"] = total
+	}
+	response.JSON(w, http.StatusOK, body)
 }
 
 func validStatus(s string) bool {
@@ -387,6 +435,37 @@ func validPriority(s string) bool {
 	default:
 		return false
 	}
+}
+
+// paginationFromRequest returns usePagination true when ?page= or ?limit= is present.
+func paginationFromRequest(r *http.Request) (use bool, page, limit, offset int, fields map[string]string) {
+	q := r.URL.Query()
+	_, hasPage := q["page"]
+	_, hasLimit := q["limit"]
+	if !hasPage && !hasLimit {
+		return false, 0, 0, 0, nil
+	}
+	page = 1
+	limit = 20
+	if hasPage {
+		p, err := strconv.Atoi(q.Get("page"))
+		if err != nil || p < 1 {
+			return true, 0, 0, 0, map[string]string{"page": "invalid"}
+		}
+		page = p
+	}
+	if hasLimit {
+		l, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || l < 1 {
+			return true, 0, 0, 0, map[string]string{"limit": "invalid"}
+		}
+		if l > 100 {
+			l = 100
+		}
+		limit = l
+	}
+	offset = (page - 1) * limit
+	return true, page, limit, offset, nil
 }
 
 func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {

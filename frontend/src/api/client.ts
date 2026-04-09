@@ -101,8 +101,19 @@ export async function login(body: { email: string; password: string }): Promise<
   });
 }
 
-export async function listProjects(): Promise<{ projects: Project[] }> {
-  return apiFetch("/projects");
+export type ProjectListResponse = {
+  projects: Project[];
+  page?: number;
+  limit?: number;
+  total?: number;
+};
+
+export async function listProjects(q?: { page?: number; limit?: number }): Promise<ProjectListResponse> {
+  const p = new URLSearchParams();
+  if (q?.page != null) p.set("page", String(q.page));
+  if (q?.limit != null) p.set("limit", String(q.limit));
+  const qs = p.toString();
+  return apiFetch(`/projects${qs ? `?${qs}` : ""}`);
 }
 
 export async function createProject(body: { name: string; description?: string }): Promise<Project> {
@@ -124,13 +135,22 @@ export async function deleteProject(id: string): Promise<void> {
   await apiFetch(`/projects/${id}`, { method: "DELETE" });
 }
 
+export type TaskListResponse = {
+  tasks: Task[];
+  page?: number;
+  limit?: number;
+  total?: number;
+};
+
 export async function listTasks(
   projectId: string,
-  q?: { status?: string; assignee?: string },
-): Promise<{ tasks: Task[] }> {
+  q?: { status?: string; assignee?: string; page?: number; limit?: number },
+): Promise<TaskListResponse> {
   const p = new URLSearchParams();
   if (q?.status) p.set("status", q.status);
   if (q?.assignee) p.set("assignee", q.assignee);
+  if (q?.page != null) p.set("page", String(q.page));
+  if (q?.limit != null) p.set("limit", String(q.limit));
   const qs = p.toString();
   return apiFetch(`/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`);
 }

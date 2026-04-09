@@ -3,9 +3,15 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createProject, listProjects, ApiError } from "@/api/client";
 
+const PAGE_SIZE = 12;
+
 export function ProjectsPage() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["projects"], queryFn: listProjects });
+  const [page, setPage] = useState(1);
+  const q = useQuery({
+    queryKey: ["projects", page, PAGE_SIZE],
+    queryFn: () => listProjects({ page, limit: PAGE_SIZE }),
+  });
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
@@ -18,6 +24,7 @@ export function ProjectsPage() {
       setName("");
       setDesc("");
       setErr(null);
+      setPage(1);
       void qc.invalidateQueries({ queryKey: ["projects"] });
     },
     onError: (e: unknown) => {
@@ -71,21 +78,47 @@ export function ProjectsPage() {
         </div>
       )}
       {q.isSuccess && q.data.projects.length > 0 && (
-        <ul className="mt-8 grid gap-4 sm:grid-cols-2">
-          {q.data.projects.map((p) => (
-            <li key={p.id}>
-              <Link
-                to={`/projects/${p.id}`}
-                className="block rounded-xl border border-stone-200 bg-surface p-4 shadow-sm transition hover:border-brand/40 hover:shadow-card dark:border-stone-700"
+        <>
+          <ul className="mt-8 grid gap-4 sm:grid-cols-2">
+            {q.data.projects.map((p) => (
+              <li key={p.id}>
+                <Link
+                  to={`/projects/${p.id}`}
+                  className="block rounded-xl border border-stone-200 bg-surface p-4 shadow-sm transition hover:border-brand/40 hover:shadow-card dark:border-stone-700"
+                >
+                  <h2 className="font-semibold text-ink">{p.name}</h2>
+                  {p.description && (
+                    <p className="mt-1 line-clamp-2 text-sm text-ink-muted">{p.description}</p>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {typeof q.data.total === "number" && q.data.total > PAGE_SIZE && (
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-sm text-ink-muted">
+              <button
+                type="button"
+                disabled={page <= 1}
+                className="rounded-lg border border-stone-300 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-stone-600"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
-                <h2 className="font-semibold text-ink">{p.name}</h2>
-                {p.description && (
-                  <p className="mt-1 line-clamp-2 text-sm text-ink-muted">{p.description}</p>
-                )}
-              </Link>
-            </li>
-          ))}
-        </ul>
+                Previous
+              </button>
+              <span>
+                Page {page} of {Math.max(1, Math.ceil(q.data.total / PAGE_SIZE))} ({q.data.total}{" "}
+                total)
+              </span>
+              <button
+                type="button"
+                disabled={page >= Math.ceil(q.data.total / PAGE_SIZE)}
+                className="rounded-lg border border-stone-300 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-stone-600"
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {open && (

@@ -7,7 +7,7 @@ TaskFlow is a small full-stack task manager: users register and sign in, create 
 **Stack**
 
 - **Backend:** Go 1.22, chi router, pgx, golang-migrate, JWT (HS256, 24h), bcrypt (cost 12), slog  
-- **Frontend:** React 18, TypeScript, Vite, React Router, TanStack Query, Tailwind CSS  
+- **Frontend:** React 18, TypeScript, Vite, React Router, TanStack Query — **custom Tailwind UI** (no shadcn/MUI), `@dnd-kit/core` for the optional board view  
 - **Infra:** Docker Compose (Postgres 16, API, Nginx static frontend)
 
 ---
@@ -16,18 +16,19 @@ TaskFlow is a small full-stack task manager: users register and sign in, create 
 
 - **Monorepo (`/backend`, `/frontend`)** — one clone, one Compose file, aligned with the brief.
 - **SQL migrations over ORM auto-migrate** — explicit `up`/`down` files under [`backend/migrations`](backend/migrations); schema is reviewable in Git.
-- **Access model for projects** — `GET /projects` returns projects you **own** or where you have at least one **assigned** task (query uses `owner_id` OR `tasks.assignee_id`).
+- **Access model for projects** — `GET /projects` returns projects you **own**, or where you have a task **assigned to you**, or where you **created** a task (`owner_id` OR `assignee_id` OR `creator_id` on a task in that project).
 - **`creator_id` on tasks** — required so `DELETE /tasks/:id` can allow **project owner or task creator** as specified.
 - **JWT in `Authorization: Bearer`** — access token only; claims include `user_id` and `email`; secret from **`JWT_SECRET`**, never from code.
 - **Seed data in SQL** — loaded automatically after migrations via [`internal/seed`](backend/internal/seed/seed.go) (idempotent `ON CONFLICT`); no manual `psql` in the happy path.
 - **Frontend state** — TanStack Query for server cache, `localStorage` for the token/user snapshot, optimistic updates for **task status** changes with rollback on error.
 - **CORS** — `CORS_ORIGIN` (default `http://localhost:3000`) so browser calls to the API succeed from the SPA.
+- **HTTP router in one place** — [`internal/app/router.go`](backend/internal/app/router.go) is shared by `cmd/api` and integration tests.
 
 **Tradeoffs / omissions**
 
 - No refresh tokens (access token only, 24h).
 - Assignee picker uses UUIDs/short labels unless the assignee is “Me”; there is no global user directory endpoint.
-- Real-time updates (WebSocket/SSE) and drag-and-drop are out of scope for the core submission (listed under “more time” below).
+- **Real-time** task sync (WebSocket/SSE) is not implemented — polling/refetch only.
 
 ---
 
@@ -97,7 +98,7 @@ Base URL: `http://localhost:8080` (from host) — all JSON, `Content-Type: appli
 
 | Method | Path | Body | Success |
 |--------|------|------|---------|
-| `GET` | `/projects` | — | `200` `{ "projects": [ ... ] }` |
+| `GET` | `/projects` | optional `?page=&limit=` (enables pagination meta) | `200` `{ "projects": [ ... ] }` — if paginating also `page`, `limit`, `total` |
 | `POST` | `/projects` | `{ "name", "description?" }` | `201` project |
 | `GET` | `/projects/:id` | — | `200` project + `tasks` array |
 | `PATCH` | `/projects/:id` | `{ "name?", "description?" }` | `200` project (owner only) |
@@ -107,16 +108,17 @@ Base URL: `http://localhost:8080` (from host) — all JSON, `Content-Type: appli
 
 | Method | Path | Body / query | Success |
 |--------|------|--------------|---------|
-| `GET` | `/projects/:id/tasks` | `?status=todo|in_progress|done&assignee=<uuid>` | `200` `{ "tasks": [ ... ] }` |
+| `GET` | `/projects/:id/tasks` | `?status=&assignee=` — optional `?page=&limit=` | `200` `{ "tasks": [ ... ] }` (+ `page`, `limit`, `total` when paginating) |
 | `POST` | `/projects/:id/tasks` | `{ "title", "description?", "status?", "priority?", "assignee_id?", "due_date?" }` | `201` task |
 | `PATCH` | `/tasks/:id` | any of `title`, `description`, `status`, `priority`, `assignee_id` (nullable), `due_date` (nullable) | `200` task |
 | `DELETE` | `/tasks/:id` | — | `204` (**owner** or **creator**) |
 
-### Bonus
+### Bonus (implemented here)
 
 | Method | Path | Success |
 |--------|------|---------|
 | `GET` | `/projects/:id/stats` | `200` `{ "by_status": { ... }, "by_assignee": { ... } }` |
+| `GET` | `/projects`, `/projects/:id/tasks` | With `?page=` and/or `?limit=` (1–100): includes `page`, `limit`, `total` in JSON |
 
 ### Errors
 
@@ -131,10 +133,18 @@ Base URL: `http://localhost:8080` (from host) — all JSON, `Content-Type: appli
 
 - **Refresh tokens** and tighter session rotation; optional **refresh** endpoint.
 - **User search** for assignees (directory endpoint with pagination, or org-scoped users).
-- **E2E tests** (Playwright) against Compose, plus more **Go integration tests** hitting a real Postgres.
-- **Pagination** (`page` / `limit`) on list endpoints and virtualized lists in the UI.
-- **Drag-and-drop** columns and/or **dark mode** toggle persisted in `localStorage` (CSS already respects `prefers-color-scheme`).
+- **E2E tests** (Playwright) against Compose; expand **integration** coverage (see below) with CI Postgres.
+- **Real-time** updates (WebSocket or SSE) for collaborative task boards.
 - **Stricter audit fields** (`updated_by`) and soft deletes if the product needs history.
+- **Virtualized** project/task lists when rows grow large.
+
+**Implemented as assignment bonuses**
+
+- Pagination on **GET `/projects`** and **GET `/projects/:id/tasks`** when `page`/`limit` query params are sent; projects list UI uses **12 items per page** with prev/next.
+- **GET `/projects/:id/stats`** for counts by status and assignee.
+- **Integration tests** (auth + project/task flow + pagination) in [`backend/integration`](backend/integration/api_test.go) — require a real Postgres `TEST_DATABASE_URL`.
+- **Dark mode** toggle (cycles **Auto / Light / Dark**), persisted in `localStorage` (`taskflow-theme`), with Tailwind `class` dark mode.
+- **Board view** with **drag-and-drop** between status columns (`@dnd-kit/core`); **List view** retains the status dropdown + optimistic updates.
 
 **Shortcuts taken**
 
@@ -149,6 +159,16 @@ Base URL: `http://localhost:8080` (from host) — all JSON, `Content-Type: appli
 cd backend && go test ./...
 cd ../frontend && npm run build
 ```
+
+**Integration tests (optional — needs Postgres):**
+
+```bash
+# Example: Postgres on localhost:5433, database `taskflow_test`
+export TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5433/taskflow_test?sslmode=disable'
+cd backend && go test ./integration/... -count=1
+```
+
+Tests migrate the schema automatically; use a **disposable** database.
 
 ---
 

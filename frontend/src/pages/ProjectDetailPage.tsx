@@ -11,6 +11,7 @@ import {
   ApiError,
 } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { TaskBoard } from "@/components/TaskBoard";
 import type { Task } from "@/types";
 import clsx from "clsx";
 
@@ -24,6 +25,7 @@ export function ProjectDetailPage() {
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [assigneeFilter, setAssigneeFilter] = useState<string>("");
   const [panel, setPanel] = useState<Task | "new" | null>(null);
+  const [taskView, setTaskView] = useState<"board" | "list">("board");
 
   const tasksQueryKey = useMemo(
     () => ["tasks", id, statusFilter, assigneeFilter] as const,
@@ -171,13 +173,40 @@ export function ProjectDetailPage() {
             </select>
           </label>
         </div>
-        <button
-          type="button"
-          onClick={() => setPanel("new")}
-          className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white shadow hover:opacity-95"
-        >
-          Add task
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-ink-muted sm:mr-1">View</span>
+          <button
+            type="button"
+            onClick={() => setTaskView("board")}
+            className={clsx(
+              "rounded-lg px-3 py-1.5 text-sm font-medium",
+              taskView === "board"
+                ? "bg-brand text-white"
+                : "border border-stone-300 text-ink-muted hover:bg-surface-muted dark:border-stone-600",
+            )}
+          >
+            Board
+          </button>
+          <button
+            type="button"
+            onClick={() => setTaskView("list")}
+            className={clsx(
+              "rounded-lg px-3 py-1.5 text-sm font-medium",
+              taskView === "list"
+                ? "bg-brand text-white"
+                : "border border-stone-300 text-ink-muted hover:bg-surface-muted dark:border-stone-600",
+            )}
+          >
+            List
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanel("new")}
+            className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white shadow hover:opacity-95"
+          >
+            Add task
+          </button>
+        </div>
       </div>
 
       {tasksQ.isLoading && (
@@ -199,7 +228,16 @@ export function ProjectDetailPage() {
           <p className="mt-1 text-sm text-ink-muted">Try clearing filters or add a task.</p>
         </div>
       )}
-      {tasks.length > 0 && (
+      {tasks.length > 0 && taskView === "board" && (
+        <TaskBoard
+          tasks={tasks}
+          onStatusChange={(taskId, status) =>
+            patchStatus.mutate({ taskId, status })
+          }
+          onEdit={(t) => setPanel(t)}
+        />
+      )}
+      {tasks.length > 0 && taskView === "list" && (
         <ul className="mt-6 space-y-3">
           {tasks.map((t) => (
             <li

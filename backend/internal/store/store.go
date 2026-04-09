@@ -90,18 +90,53 @@ func (s *Store) UserByID(ctx context.Context, id uuid.UUID) (*User, error) {
 	return &u, err
 }
 
-func (s *Store) ListAccessibleProjects(ctx context.Context, userID uuid.UUID) ([]Project, error) {
+const accessibleProjectsWhere = `
+	p2.owner_id = $1 OR t.assignee_id = $1 OR t.creator_id = $1`
+
+func (s *Store) CountAccessibleProjects(ctx context.Context, userID uuid.UUID) (int, error) {
 	const q = `
-		SELECT DISTINCT p.id, p.name, p.description, p.owner_id, p.created_at
+		SELECT COUNT(*) FROM (
+			SELECT DISTINCT p2.id FROM projects p2
+			LEFT JOIN tasks t ON t.project_id = p2.id
+			WHERE ` + accessibleProjectsWhere + `
+		) x`
+	var n int
+	err := s.pool.QueryRow(ctx, q, userID).Scan(&n)
+	return n, err
+}
+
+// ListAccessibleProjects returns all accessible projects (no pagination).
+func (s *Store) ListAccessibleProjects(ctx context.Context, userID uuid.UUID) ([]Project, error) {
+	return s.ListAccessibleProjectsPaged(ctx, userID, 0, 0)
+}
+
+// ListAccessibleProjectsPaged uses offset/limit; if limit <= 0, returns all rows (no LIMIT/OFFSET).
+func (s *Store) ListAccessibleProjectsPaged(ctx context.Context, userID uuid.UUID, offset, limit int) ([]Project, error) {
+	base := `
+		SELECT p.id, p.name, p.description, p.owner_id, p.created_at
 		FROM projects p
-		LEFT JOIN tasks t ON t.project_id = p.id
-		WHERE p.owner_id = $1 OR t.assignee_id = $1
+		WHERE p.id IN (
+			SELECT DISTINCT p2.id FROM projects p2
+			LEFT JOIN tasks t ON t.project_id = p2.id
+			WHERE ` + accessibleProjectsWhere + `
+		)
 		ORDER BY p.created_at DESC`
-	rows, err := s.pool.Query(ctx, q, userID)
+	var rows pgx.Rows
+	var err error
+	if limit > 0 {
+		q := base + ` LIMIT $2 OFFSET $3`
+		rows, err = s.pool.Query(ctx, q, userID, limit, offset)
+	} else {
+		rows, err = s.pool.Query(ctx, base, userID)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanProjects(rows)
+}
+
+func scanProjects(rows pgx.Rows) ([]Project, error) {
 	var out []Project
 	for rows.Next() {
 		var p Project
@@ -144,6 +179,8 @@ func (s *Store) UserCanAccessProject(ctx context.Context, userID, projectID uuid
 			SELECT 1 FROM projects p WHERE p.id = $1 AND p.owner_id = $2
 			UNION ALL
 			SELECT 1 FROM tasks t WHERE t.project_id = $1 AND t.assignee_id = $2
+			UNION ALL
+			SELECT 1 FROM tasks t WHERE t.project_id = $1 AND t.creator_id = $2
 		)`
 	var ok bool
 	err := s.pool.QueryRow(ctx, q, projectID, userID).Scan(&ok)
@@ -200,6 +237,11 @@ func scanTask(row pgx.Row) (*Task, error) {
 }
 
 func (s *Store) ListTasks(ctx context.Context, projectID uuid.UUID, status *string, assignee *uuid.UUID) ([]Task, error) {
+	return s.ListTasksPaged(ctx, projectID, status, assignee, 0, 0)
+}
+
+// ListTasksPaged returns tasks with optional filters; if limit <= 0, no LIMIT/OFFSET.
+func (s *Store) ListTasksPaged(ctx context.Context, projectID uuid.UUID, status *string, assignee *uuid.UUID, offset, limit int) ([]Task, error) {
 	q := `
 		SELECT id, title, description, status::text, priority::text, project_id, assignee_id, creator_id, due_date, created_at, updated_at
 		FROM tasks WHERE project_id = $1`
@@ -213,8 +255,13 @@ func (s *Store) ListTasks(ctx context.Context, projectID uuid.UUID, status *stri
 	if assignee != nil {
 		q += fmt.Sprintf(" AND assignee_id = $%d", idx)
 		args = append(args, *assignee)
+		idx++
 	}
 	q += ` ORDER BY created_at ASC`
+	if limit > 0 {
+		q += fmt.Sprintf(" LIMIT $%d OFFSET $%d", idx, idx+1)
+		args = append(args, limit, offset)
+	}
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -229,6 +276,24 @@ func (s *Store) ListTasks(ctx context.Context, projectID uuid.UUID, status *stri
 		out = append(out, *t)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) CountTasks(ctx context.Context, projectID uuid.UUID, status *string, assignee *uuid.UUID) (int, error) {
+	q := `SELECT COUNT(*) FROM tasks WHERE project_id = $1`
+	args := []any{projectID}
+	idx := 2
+	if status != nil {
+		q += fmt.Sprintf(" AND status = $%d::task_status", idx)
+		args = append(args, *status)
+		idx++
+	}
+	if assignee != nil {
+		q += fmt.Sprintf(" AND assignee_id = $%d", idx)
+		args = append(args, *assignee)
+	}
+	var n int
+	err := s.pool.QueryRow(ctx, q, args...).Scan(&n)
+	return n, err
 }
 
 func (s *Store) CreateTask(ctx context.Context, projectID uuid.UUID, title string, description *string, status, priority string, assigneeID *uuid.UUID, creatorID uuid.UUID, due *string) (*Task, error) {
