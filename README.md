@@ -296,6 +296,3 @@ cd backend && go test ./integration/... -count=1
 
 ---
 
-## License
-
-MIT (or as required by your employer).
