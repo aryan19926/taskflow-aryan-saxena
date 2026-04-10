@@ -1,54 +1,70 @@
 # TaskFlow
 
-Hi — this is my take-home: a small task manager where people can sign up, create projects, and track tasks (status, priority, assignee, due date). Backend is **Go + PostgreSQL**, frontend is **React + TypeScript (Vite)**, and everything spins up with **Docker Compose** so you don’t have to chase local Postgres by hand.
+## 1. Overview
+
+**What this is:** A small full-stack task manager (take-home submission).
+
+**What it does:** Users register and sign in, create **projects**, add **tasks** with status, priority, optional assignee and due date, and work from a **list** or **kanban-style board** (drag-and-drop between columns). Projects use an access rule so you see work you own, are assigned on, or created.
+
+**Tech stack**
+
+| Layer | Choices |
+|-------|---------|
+| Backend | Go 1.22, chi, pgx, golang-migrate, JWT (HS256), bcrypt |
+| Database | PostgreSQL 16 |
+| Frontend | React 18, TypeScript, Vite, TanStack Query, Tailwind, `@dnd-kit/core` (board) |
+| Ops | Docker Compose (Postgres + API + static frontend via Nginx) |
+
+**Features at a glance:** Auth (JWT in `Authorization: Bearer`), project/task CRUD with filters, pagination on list endpoints and in the UI, project stats endpoint, dark/light/system theme (persisted in `localStorage`), optimistic task status updates, backend unit tests and optional Postgres integration tests.
 
 ---
 
-## What’s implemented
+## 2. Architecture Decisions
 
-- **Accounts:** Register and login; JWT in `Authorization: Bearer` (24h access token).
-- **Projects:** Create, read, update, delete; you see a project if you **own** it, have a task **assigned to you**, or **created** a task there.
-- **Tasks:** Full CRUD on a project; filter by status / assignee; **delete** allowed for the **project owner** or the **task creator** (tracked via `creator_id`).
-- **API extras:** Pagination on `GET /projects` and `GET /projects/:id/tasks` when you pass `page` / `limit`; **`GET /projects/:id/stats`** for counts by status and assignee.
-- **Database:** SQL migrations with up/down, seed user on startup, bcrypt for passwords.
-- **Frontend:** Auth flow, project list (paginated in the UI), project detail with **list view** and **board view** (drag-and-drop between status columns), optimistic status updates, error handling.
-- **Dark mode:** Auto / light / dark, stored in `localStorage` so it survives refresh.
-- **Tests:** `go test ./...` for the backend; optional **integration** tests against a real Postgres (`TEST_DATABASE_URL` — see below).
+**Why this shape**
 
-**Stack (short):** Go (chi, pgx, golang-migrate), Postgres 16, React 18, TanStack Query, Tailwind, `@dnd-kit` for the board.
+- **Monorepo (`/backend`, `/frontend`)** — One clone, one `docker compose`, easy for reviewers.
+- **SQL migrations in Git** — Explicit `up`/`down` under `backend/migrations` instead of silent ORM auto-migrate; schema is reviewable and reversible.
+- **Access model** — `GET /projects` returns projects where you are **owner**, have a task **assigned to you**, or **created** a task (`creator_id`). That keeps collaboration meaningful without a full membership table.
+- **`creator_id` on tasks** — Lets `DELETE /tasks/:id` allow **project owner or task creator**, as required.
+- **JWT only (access token)** — Claims carry `user_id` and `email`; secret from `JWT_SECRET`. No refresh-token flow to keep scope small.
+- **Seed via SQL + startup** — Idempotent seed user so reviewers can log in immediately.
+- **TanStack Query + `localStorage` token** — Cached API data and a simple auth snapshot; optimistic updates for task **status** with rollback on error.
+- **CORS** — `CORS_ORIGIN` (default `http://localhost:3000`) so the browser can call the API.
+
+**Tradeoffs and omissions**
+
+- **No refresh tokens** — 24h access token only; acceptable for a demo, not for production session hygiene.
+- **No global user directory** — Assignee is a UUID in the API/UI; a searchable user list would be the next step (see section 7).
+- **No real-time sync** — Refetch/polling only; no WebSocket/SSE.
+- **Assignee display** — Minimal (e.g. truncated UUID) without a profile/names service.
 
 ---
 
-## What I’d add next (first on the list)
+## 3. Running Locally
 
-- **Assign tasks to other people from the UI.** The API already accepts any valid user UUID as `assignee_id`; what’s missing is a **nice picker**: e.g. a **`GET /users`** (or project-scoped members) plus search/autocomplete so you don’t have to paste IDs. That’s the main UX gap I’d close with more time.
-- Refresh tokens, real-time sync (WebSocket/SSE), E2E tests — same ideas as in a typical production roadmap.
-
----
-
-## Run it
-
-**You need:** Docker with Compose.
+**Prerequisites:** Docker with Compose v2 (nothing else required).
 
 ```bash
-git clone <your-repo-url> taskflow
+git clone https://github.com/your-name/taskflow
 cd taskflow
 cp .env.example .env
 docker compose up --build
+# App available at http://localhost:3000
+# API at http://localhost:8080
 ```
 
-- **App:** [http://localhost:3000](http://localhost:3000)  
-- **API:** [http://localhost:8080](http://localhost:8080)  
+Replace the clone URL with your repository. First run uses `--build` to build images; later you can use `docker compose up` if you prefer.
 
-Ports can be changed with `API_PORT` and `WEB_PORT` in `.env`.
-
-**Without Docker (optional):** Run Postgres locally, set `DATABASE_URL` and `JWT_SECRET`, then `go run ./cmd/api` from `backend/`. For the frontend: `npm install` in `frontend/` and point `VITE_API_URL` at your API.
+Adjust `API_PORT` / `WEB_PORT` in `.env` if ports clash.
 
 ---
 
-## Migrations
+## 4. Running Migrations
 
-They run **when the API starts**. To run them manually (e.g. debugging):
+**Migrations run automatically when the API process starts** (`golang-migrate` in `backend/cmd/api/main.go`). You do not need a separate migrate step for normal local runs.
+
+**Manual run** (e.g. debugging against `DATABASE_URL`):
 
 ```bash
 cd backend
@@ -56,65 +72,222 @@ go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@lat
 migrate -path migrations -database "$DATABASE_URL" up
 ```
 
+Rollback one step:
+
+```bash
+migrate -path migrations -database "$DATABASE_URL" down 1
+```
+
 ---
 
-## Test login (seeded)
+## 5. Test Credentials
 
-| | |
-|--|--|
+Seed user (created idempotently on startup) — use this to log in without registering:
+
+| Field | Value |
+|-------|--------|
 | Email | `test@example.com` |
 | Password | `password123` |
 
 ---
 
-## API (quick reference)
+## 6. API Reference
 
-Base: `http://localhost:8080` — JSON everywhere.
+Base URL: `http://localhost:8080` — all endpoints expect `Content-Type: application/json` where a body is used.
 
-**Auth**
+**Auth header (protected routes):** `Authorization: Bearer <token>`
 
-| Method | Path | Notes |
-|--------|------|--------|
-| `POST` | `/auth/register` | Body: `name`, `email`, `password` → `token` + `user` |
-| `POST` | `/auth/login` | Body: `email`, `password` → `token` + `user` |
+### Auth
 
-**Projects** (Bearer required)
+**`POST /auth/register`** — `201 Created`
 
-| Method | Path | Notes |
-|--------|------|--------|
-| `GET` | `/projects` | Optional `?page=&limit=` for pagination meta |
-| `POST` | `/projects` | `name`, optional `description` |
-| `GET` | `/projects/:id` | Project + `tasks` |
-| `PATCH` | `/projects/:id` | Owner only |
-| `DELETE` | `/projects/:id` | Owner only |
+Request:
 
-**Tasks** (Bearer required)
+```json
+{
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "password": "hunter2121"
+}
+```
 
-| Method | Path | Notes |
-|--------|------|--------|
-| `GET` | `/projects/:id/tasks` | Query: `status`, `assignee`; optional `page`, `limit` |
-| `POST` | `/projects/:id/tasks` | `title`, optional `description`, `status`, `priority`, `assignee_id`, `due_date` |
-| `PATCH` | `/tasks/:id` | Partial updates; `assignee_id` / `due_date` can be null |
-| `DELETE` | `/tasks/:id` | Owner or creator |
+Response:
 
-**Bonus endpoints**
+```json
+{
+  "token": "<jwt>",
+  "user": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "name": "Ada Lovelace",
+    "email": "ada@example.com",
+    "created_at": "2026-01-15T10:00:00.000000000Z"
+  }
+}
+```
 
-| Method | Path | Notes |
-|--------|------|--------|
-| `GET` | `/projects/:id/stats` | Counts by status and assignee |
+**`POST /auth/login`** — `200 OK`
 
-**Errors:** `400` (validation + `fields`), `401`, `403`, `404` — JSON body `{ "error": "..." }`.
+Request:
+
+```json
+{
+  "email": "test@example.com",
+  "password": "password123"
+}
+```
+
+Response: same shape as register (`token` + `user`).
 
 ---
 
-## Tests
+### Projects (Bearer required)
+
+**`GET /projects`** — `200 OK`  
+Optional query: `?page=1&limit=12` (enables `page`, `limit`, `total` in the response).
+
+```json
+{
+  "projects": [
+    {
+      "id": "...",
+      "name": "Sprint board",
+      "description": "Q1",
+      "owner_id": "...",
+      "created_at": "2026-01-15T10:00:00.000000000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 12,
+  "total": 3
+}
+```
+
+**`POST /projects`** — `201 Created`
+
+Request:
+
+```json
+{
+  "name": "New project",
+  "description": "Optional"
+}
+```
+
+Response: single project object (same fields as each element in `projects` above).
+
+**`GET /projects/:id`** — `200 OK`  
+Returns the project plus embedded **`tasks`** (full list for that project).
+
+**`PATCH /projects/:id`** — `200 OK` (owner only)  
+Body: optional `name`, `description`.
+
+**`DELETE /projects/:id`** — `204 No Content` (owner only)
+
+---
+
+### Tasks (Bearer required)
+
+**`GET /projects/:id/tasks`** — `200 OK`  
+Query: `status` (`todo` \| `in_progress` \| `done`), `assignee` (UUID), optional `page`, `limit`.
+
+```json
+{
+  "tasks": [
+    {
+      "id": "...",
+      "title": "Fix login",
+      "description": "optional",
+      "status": "todo",
+      "priority": "medium",
+      "project_id": "...",
+      "creator_id": "...",
+      "assignee_id": null,
+      "due_date": "2026-02-01",
+      "created_at": "...",
+      "updated_at": "..."
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 5
+}
+```
+
+**`POST /projects/:id/tasks`** — `201 Created`
+
+Request (only `title` is required; others default on the server if omitted):
+
+```json
+{
+  "title": "Ship feature",
+  "description": "Optional",
+  "status": "todo",
+  "priority": "high",
+  "assignee_id": "550e8400-e29b-41d4-a716-446655440000",
+  "due_date": "2026-03-01"
+}
+```
+
+**`PATCH /tasks/:id`** — `200 OK`  
+Partial JSON; send only fields to change. Use `null` for `assignee_id` or `due_date` to clear.
+
+```json
+{
+  "status": "in_progress",
+  "assignee_id": null
+}
+```
+
+**`DELETE /tasks/:id`** — `204 No Content` — allowed if you are **project owner** or **task creator**.
+
+---
+
+### Bonus / stats
+
+**`GET /projects/:id/stats`** — `200 OK`
+
+```json
+{
+  "by_status": { "todo": 2, "in_progress": 1, "done": 0 },
+  "by_assignee": { "550e8400-e29b-41d4-a716-446655440000": 3 }
+}
+```
+
+### Errors
+
+- `400` — `{ "error": "validation failed", "fields": { "email": "is required" } }`
+- `401` — `{ "error": "unauthorized" }`
+- `403` — `{ "error": "forbidden" }`
+- `404` — `{ "error": "not found" }`
+
+---
+
+## 7. What You'd Do With More Time
+
+**Honest reflection**
+
+- **Assign tasks to teammates in the product sense:** The API already accepts any valid `assignee_id`, but there is no **user search**, **directory endpoint**, or **picker** — you effectively need another user’s UUID. I would add something like `GET /users?q=` (with pagination and sensible limits) or project-scoped members, plus autocomplete in the task form. That’s the biggest UX gap relative to “assign to others.”
+- **Refresh tokens** and rotation for longer-lived sessions.
+- **Real-time** updates (WebSocket or SSE) so two people on the same board see changes without refresh.
+- **E2E tests** (e.g. Playwright) against Docker Compose; expand integration coverage in CI with a service container for Postgres.
+- **Virtualized lists** if task volume grows.
+
+**Shortcuts taken**
+
+- Access token only (no refresh flow).
+- Assignee shown with minimal labeling (no org-wide profile service).
+- Full Docker Compose verification depends on a working Docker daemon locally; backend `go test` and frontend `npm run build` validate compile/build separately.
+
+---
+
+## Evaluation (optional)
 
 ```bash
 cd backend && go test ./...
 cd ../frontend && npm run build
 ```
 
-**Integration tests** (needs a disposable Postgres DB):
+Integration tests (disposable Postgres DB):
 
 ```bash
 export TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5433/taskflow_test?sslmode=disable'
@@ -122,3 +295,7 @@ cd backend && go test ./integration/... -count=1
 ```
 
 ---
+
+## License
+
+MIT (or as required by your employer).
